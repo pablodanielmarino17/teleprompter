@@ -87,6 +87,10 @@ cat > $P/app/src/main/AndroidManifest.xml <<'__EOF__'
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <queries>
         <package android:name="com.sec.android.app.camera" />
+        <package android:name="com.sec.android.app.voicenote" />
+        <intent>
+            <action android:name="android.provider.MediaStore.RECORD_SOUND" />
+        </intent>
     </queries>
     <application
         android:allowBackup="false"
@@ -129,6 +133,32 @@ cat > $P/app/src/main/res/drawable/ic_launcher.xml <<'__EOF__'
     <path
         android:fillColor="#F0E6C8"
         android:pathData="M24,40h60v8h-60z M32,56h44v8h-44z M28,72h52v8h-52z" />
+</vector>
+__EOF__
+
+cat > $P/app/src/main/res/drawable/ic_cam.xml <<'__EOF__'
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="30dp"
+    android:height="30dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M17,10.5V7c0,-0.55 -0.45,-1 -1,-1H4c-0.55,0 -1,0.45 -1,1v10c0,0.55 0.45,1 1,1h12c0.55,0 1,-0.45 1,-1v-3.5l4,4v-11l-4,4z" />
+</vector>
+__EOF__
+
+cat > $P/app/src/main/res/drawable/ic_mic.xml <<'__EOF__'
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="30dp"
+    android:height="30dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,14c1.66,0 2.99,-1.34 2.99,-3L15,5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6c0,1.66 1.34,3 3,3zM17.3,11c0,3 -2.54,5.1 -5.3,5.1S6.7,14 6.7,11H5c0,3.41 2.72,6.23 6,6.72V21h2v-3.28c3.28,-0.48 6,-3.3 6,-6.72h-1.7z" />
 </vector>
 __EOF__
 
@@ -799,6 +829,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
@@ -807,6 +838,7 @@ import android.view.Gravity
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -839,6 +871,18 @@ class MainActivity : Activity() {
         b.setBackgroundColor(Color.parseColor(color))
         val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
         lp.topMargin = dp(10)
+        b.layoutParams = lp
+        b.setOnClickListener { onClick() }
+        return b
+    }
+
+    private fun iconButton(icon: Int, desc: String, gap: Boolean, onClick: () -> Unit): ImageButton {
+        val b = ImageButton(this)
+        b.setImageResource(icon)
+        b.contentDescription = desc
+        b.setBackgroundColor(Color.parseColor("#2A2A2A"))
+        val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        if (gap) lp.leftMargin = dp(10)
         b.layoutParams = lp
         b.setOnClickListener { onClick() }
         return b
@@ -932,7 +976,14 @@ class MainActivity : Activity() {
         root.addView(cb)
 
         root.addView(button("Mostrar teleprompter", "#B83A2A") { startOverlay() })
-        root.addView(button("Abrir cámara de Samsung", "#2A2A2A") { openCamera() })
+        val apps = LinearLayout(this)
+        apps.orientation = LinearLayout.HORIZONTAL
+        val appsLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
+        appsLp.topMargin = dp(10)
+        apps.layoutParams = appsLp
+        apps.addView(iconButton(R.drawable.ic_cam, "Abrir cámara", false) { openCamera() })
+        apps.addView(iconButton(R.drawable.ic_mic, "Abrir grabadora de voz", true) { openRecorder() })
+        root.addView(apps)
         root.addView(button("Cerrar teleprompter", "#2A2A2A") { stopService(Intent(this, OverlayService::class.java)) })
 
         setContentView(sv)
@@ -1038,6 +1089,19 @@ class MainActivity : Activity() {
     private fun openCamera() {
         val i = packageManager.getLaunchIntentForPackage("com.sec.android.app.camera")
         if (i != null) startActivity(i) else toast("No encontré la cámara de Samsung")
+    }
+
+    private fun openRecorder() {
+        val samsung = packageManager.getLaunchIntentForPackage("com.sec.android.app.voicenote")
+        if (samsung != null) {
+            startActivity(samsung)
+            return
+        }
+        try {
+            startActivity(Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION))
+        } catch (e: Exception) {
+            toast("No encontré una grabadora de voz en el celular")
+        }
     }
 }
 __EOF__
