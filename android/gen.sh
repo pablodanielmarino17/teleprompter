@@ -51,8 +51,8 @@ android {
         applicationId = "com.pablom.teleprompter"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
     buildTypes {
         release {
@@ -85,6 +85,7 @@ cat > $P/app/src/main/AndroidManifest.xml <<'__EOF__'
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <queries>
         <package android:name="com.sec.android.app.camera" />
         <package android:name="com.sec.android.app.voicenote" />
@@ -94,6 +95,7 @@ cat > $P/app/src/main/AndroidManifest.xml <<'__EOF__'
     </queries>
     <application
         android:allowBackup="false"
+        android:requestLegacyExternalStorage="true"
         android:icon="@drawable/ic_launcher"
         android:label="Teleprompter"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -357,6 +359,9 @@ object TpState {
     var outline: Boolean
         get() = p().getBoolean("outline", true)
         set(v) { p().edit().putBoolean("outline", v).apply() }
+    var rename: Boolean
+        get() = p().getBoolean("rename", true)
+        set(v) { p().edit().putBoolean("rename", v).apply() }
     var count: Int
         get() = p().getInt("count", 5)
         set(v) { p().edit().putInt("count", v).apply() }
@@ -488,6 +493,107 @@ class TeleView(ctx: Context) : View(ctx) {
 }
 __EOF__
 
+cat > $J/TakeRenamer.kt <<'__EOF__'
+package com.pablom.teleprompter
+
+import android.content.Context
+import android.media.MediaScannerConnection
+import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.widget.Toast
+import java.io.File
+
+class TakeRenamer(private val ctx: Context, private val tramoNow: () -> Int) {
+    private val video = setOf("mp4", "mov", "3gp", "mkv")
+    private val audio = setOf("m4a", "mp3", "3ga", "wav", "aac", "amr", "ogg", "opus")
+    private val known = HashSet<String>()
+    private val seenTramo = HashMap<String, Int>()
+    private val lastSize = HashMap<String, Long>()
+    private var th: HandlerThread? = null
+    private var h: Handler? = null
+    private val main = Handler(Looper.getMainLooper())
+
+    private fun dirs(): List<File> {
+        val r = Environment.getExternalStorageDirectory()
+        return listOf("DCIM/Camera", "Recordings/Voice Recorder", "Recordings", "Voice Recorder", "Music/Voice Recorder", "Music/Recordings")
+            .map { File(r, it) }.filter { it.isDirectory }
+    }
+
+    private fun media(f: File): Boolean {
+        if (!f.isFile || f.name.startsWith(".")) return false
+        val e = f.extension.lowercase()
+        return video.contains(e) || audio.contains(e)
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            try { scan() } catch (e: Exception) {}
+            h?.postDelayed(this, 2000)
+        }
+    }
+
+    fun start() {
+        for (d in dirs()) d.listFiles()?.forEach { if (media(it)) known.add(it.absolutePath) }
+        val t = HandlerThread("renamer")
+        t.start()
+        th = t
+        h = Handler(t.looper)
+        h?.postDelayed(tick, 2000)
+    }
+
+    fun stop() {
+        h?.removeCallbacksAndMessages(null)
+        th?.quitSafely()
+    }
+
+    private fun scan() {
+        val now = System.currentTimeMillis()
+        for (d in dirs()) {
+            val files = d.listFiles() ?: continue
+            for (f in files) {
+                if (!media(f)) continue
+                val k = f.absolutePath
+                if (known.contains(k)) continue
+                if (!seenTramo.containsKey(k)) seenTramo[k] = tramoNow()
+                val sz = f.length()
+                val prev = lastSize[k]
+                lastSize[k] = sz
+                if (sz <= 0L || prev == null || prev != sz || now - f.lastModified() < 2500) continue
+                rename(f, seenTramo[k] ?: tramoNow())
+            }
+        }
+    }
+
+    private fun rename(f: File, tramo: Int) {
+        val old = f.absolutePath
+        val ext = f.extension.lowercase()
+        val kind = if (audio.contains(ext)) "Audio" else "Toma"
+        var base = TpState.tema.replace(Regex("""[\\/:*?"<>|]"""), " ").replace(Regex("""\s+"""), " ").trim()
+        if (base.isEmpty()) base = "Guion"
+        val pre = base + " - Tramo " + tramo + " - " + kind + " "
+        var n = 1
+        var dest = File(f.parentFile, pre + n + "." + f.extension)
+        while (dest.exists()) {
+            n++
+            dest = File(f.parentFile, pre + n + "." + f.extension)
+        }
+        known.add(old)
+        seenTramo.remove(old)
+        lastSize.remove(old)
+        if (f.renameTo(dest)) {
+            known.add(dest.absolutePath)
+            MediaScannerConnection.scanFile(ctx, arrayOf(old, dest.absolutePath), null, null)
+            val name = dest.name
+            main.post { Toast.makeText(ctx, "Guardado como: " + name, Toast.LENGTH_SHORT).show() }
+        } else {
+            main.post { Toast.makeText(ctx, "No pude renombrar " + f.name, Toast.LENGTH_SHORT).show() }
+        }
+    }
+}
+__EOF__
+
 cat > $J/OverlayService.kt <<'__EOF__'
 package com.pablom.teleprompter
 
@@ -523,6 +629,7 @@ class OverlayService : Service() {
     private var speedLbl: TextView? = null
     private var tramoLbl: TextView? = null
     private var cur = 0
+    private var renamer: TakeRenamer? = null
     private var pos = 0f
     private var words = 1
     private var playing = false
@@ -582,6 +689,11 @@ class OverlayService : Service() {
             buildPanel()
             loadTramo(0)
             Choreographer.getInstance().postFrameCallback(frame)
+            if (TpState.rename && (Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager())) {
+                val r = TakeRenamer(this) { if (TpState.tramos.isEmpty()) 1 else TpState.tramos[cur.coerceIn(0, TpState.tramos.size - 1)].n }
+                r.start()
+                renamer = r
+            }
         } catch (e: Exception) {
             Toast.makeText(this, "No pude mostrar el teleprompter: " + e.message, Toast.LENGTH_LONG).show()
             stopSelf()
@@ -599,6 +711,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         Choreographer.getInstance().removeFrameCallback(frame)
+        renamer?.stop()
         val m = wm
         if (m != null) {
             try { tele?.let { m.removeView(it) } } catch (e: Exception) {}
@@ -825,10 +938,12 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -886,6 +1001,34 @@ class MainActivity : Activity() {
         b.layoutParams = lp
         b.setOnClickListener { onClick() }
         return b
+    }
+
+    private fun check(text: String, on: Boolean, onChange: (Boolean) -> Unit): CheckBox {
+        val cb = CheckBox(this)
+        cb.text = text
+        cb.textSize = 16f
+        cb.setTextColor(Color.WHITE)
+        cb.buttonTintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(Color.parseColor("#3DDC50"), Color.parseColor("#E0E0E0"))
+        )
+        cb.setPadding(dp(6), dp(10), 0, dp(10))
+        cb.isChecked = on
+        cb.setOnCheckedChangeListener { _, v -> onChange(v) }
+        return cb
+    }
+
+    private fun filesOk(): Boolean = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+
+    private fun askFiles(): Boolean {
+        if (filesOk()) return true
+        toast("Para renombrar las tomas activá Permitir acceso para administrar todos los archivos y volvé")
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + packageName)))
+        } catch (e: Exception) {
+            startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }
+        return false
     }
 
     private fun toast(m: String) {
@@ -968,12 +1111,11 @@ class MainActivity : Activity() {
         root.addView(row)
         refreshColors()
 
-        val cb = CheckBox(this)
-        cb.text = "Contorno para que se lea sobre el video"
-        cb.setTextColor(Color.WHITE)
-        cb.isChecked = TpState.outline
-        cb.setOnCheckedChangeListener { _, v -> TpState.outline = v }
-        root.addView(cb)
+        root.addView(check("Contorno para que se lea sobre el video", TpState.outline) { v -> TpState.outline = v })
+        root.addView(check("Renombrar las tomas de video y audio con el tema y el tramo", TpState.rename) { v ->
+            TpState.rename = v
+            if (v) askFiles()
+        })
 
         root.addView(button("Mostrar teleprompter", "#B83A2A") { startOverlay() })
         val apps = LinearLayout(this)
@@ -1081,7 +1223,9 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
         }
+        if (TpState.rename && !askFiles()) return
         TpState.save()
+        stopService(Intent(this, OverlayService::class.java))
         startForegroundService(Intent(this, OverlayService::class.java))
         toast("Teleprompter activo. Ahora abrí la cámara.")
     }
