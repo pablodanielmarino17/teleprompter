@@ -689,11 +689,7 @@ class OverlayService : Service() {
             buildPanel()
             loadTramo(0)
             Choreographer.getInstance().postFrameCallback(frame)
-            if (TpState.rename && (Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager())) {
-                val r = TakeRenamer(this) { if (TpState.tramos.isEmpty()) 1 else TpState.tramos[cur.coerceIn(0, TpState.tramos.size - 1)].n }
-                r.start()
-                renamer = r
-            }
+            syncRenamer()
         } catch (e: Exception) {
             Toast.makeText(this, "No pude mostrar el teleprompter: " + e.message, Toast.LENGTH_LONG).show()
             stopSelf()
@@ -706,7 +702,20 @@ class OverlayService : Service() {
             return START_NOT_STICKY
         }
         if (tele != null) loadTramo(0)
+        syncRenamer()
         return START_NOT_STICKY
+    }
+
+    private fun syncRenamer() {
+        val want = TpState.rename && (Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager())
+        if (want && renamer == null) {
+            val r = TakeRenamer(this) { if (TpState.tramos.isEmpty()) 1 else TpState.tramos[cur.coerceIn(0, TpState.tramos.size - 1)].n }
+            r.start()
+            renamer = r
+        } else if (!want && renamer != null) {
+            renamer?.stop()
+            renamer = null
+        }
     }
 
     override fun onDestroy() {
@@ -1225,7 +1234,6 @@ class MainActivity : Activity() {
         }
         if (TpState.rename && !askFiles()) return
         TpState.save()
-        stopService(Intent(this, OverlayService::class.java))
         startForegroundService(Intent(this, OverlayService::class.java))
         toast("Teleprompter activo. Ahora abrí la cámara.")
     }
